@@ -583,6 +583,17 @@ module.exports = async (req, res) => {
               items.unshift(p ? corto(p) : { id: String(it.Id), name: it.Name, upc: '', codigo: '', photo: '', price: r2(it.UnitPrice || 0), stock: 0, pack: '', cat: '', brand: '', soloQb: true });
             });
           } catch (e) { /* solo InSitu */ }
+          // Código del proveedor tal como viene en sus facturas (ej. Cortes 1434 = De la Granja 6/990 ml)
+          if (/^[\w-]{2,30}$/.test(q)) {
+            const facs = (await db('GET', 'costeoFacturas')) || {};
+            const ids = new Set();
+            Object.values(facs).forEach((f) => (f.lines || []).forEach((l) => { const k = String(l.qbId || l.sku || ''); if (k && norm(l.codigo_proveedor) === nq) ids.add(k); }));
+            ids.forEach((k) => {
+              if (items.some((x) => x.id === k)) return;
+              const p = cat.find((x) => String(x.id) === k);
+              if (p) items.unshift(corto(p));
+            });
+          }
           return res.json({ items: items.slice(0, 15) });
         }
         const id = String(body.id).replace(/\D/g, '');
