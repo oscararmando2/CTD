@@ -552,6 +552,58 @@ module.exports = async (req, res) => {
         await log({ action: 'reporte-contable', name: `${desde} a ${hasta}`, by: who });
         return res.json({ desde, hasta, generado: Date.now(), por: who, pyg, pygMes, balance, clientes, productos, cxc, cxp, proveedores });
       }
+      case 'producto_consulta': {
+        // Consultar un producto (SKU, nombre, UPC o código): costo y precio en QuickBooks + las facturas de Costeo donde vino.
+        // Trae costos: solo Oscar, Luis y Diego.
+        if (RECIBO_ONLY.includes(who) || COSTEO_ONLY.includes(who)) return res.status(403).json({ error: 'Sin permiso' });
+        const snap = (await db('GET', 'catalogo')) || {};
+        const cat = Array.isArray(snap.items) ? snap.items : [];
+        const corto = (p) => ({ id: String(p.id), name: p.name, upc: p.ean || '', codigo: p.upc || '', photo: p.photo || '', price: r2(Number(p.price) || 0), stock: Number(p.stock) || 0, pack: p.pack || '', cat: p.cat || '', brand: p.brand || '' });
+        if (!body.id) {
+          const q = str(body.q, 80).trim();
+          if (q.length < 2) return res.json({ items: [] });
+          const nq = norm(q), dig = q.replace(/\D/g, ''), sinCtd = norm(q.replace(/^ctd[\s-]*/i, ''));
+          const words = nq.split(' ').filter(Boolean);
+          const exact = [], part = [];
+          cat.forEach((p) => {
+            const id = String(p.id), codes = [id, String(p.upc || ''), String(p.ean || '')].map((x) => x.trim()).filter(Boolean);
+            if (codes.some((c) => c === q || (dig.length >= 3 && c.replace(/\D/g, '') === dig && c.length === dig.length) || norm(c) === sinCtd)) exact.push(p);
+            else if (words.length && words.every((w) => norm(p.name).includes(w))) part.push(p);
+          });
+          let items = [...exact, ...part.sort((a, b) => a.name.localeCompare(b.name))].slice(0, 15).map(corto);
+          // También por SKU de QuickBooks (CTD-####) y productos que todavía no llegan a InSitu
+          try {
+            const qq = q.replace(/\\/g, '').replace(/'/g, "\\'");
+            const porSku = [];
+            for (const k of [qq, ...(/^\d+$/.test(q) ? ['CTD-' + q] : [])]) porSku.push(...(((await qbQuery(`select * from Item where Sku = '${k}'`)).Item) || []));
+            const qbs = porSku.concat(/^ctd/i.test(q) || items.length ? [] : ((await qbQuery(`select * from Item where Name like '%${words.slice(0, 3).join('%').replace(/'/g, "\\'")}%' maxresults 10`)).Item || []));
+            qbs.filter((it) => it.Active !== false).forEach((it) => {
+              if (items.some((x) => x.id === String(it.Id))) return;
+              const p = cat.find((x) => String(x.id) === String(it.Id));
+              items.unshift(p ? corto(p) : { id: String(it.Id), name: it.Name, upc: '', codigo: '', photo: '', price: r2(it.UnitPrice || 0), stock: 0, pack: '', cat: '', brand: '', soloQb: true });
+            });
+          } catch (e) { /* solo InSitu */ }
+          return res.json({ items: items.slice(0, 15) });
+        }
+        const id = String(body.id).replace(/\D/g, '');
+        if (!id) return res.status(400).json({ error: 'Falta el producto' });
+        const [it, all] = await Promise.all([qbItem(id).catch(() => null), db('GET', 'costeoFacturas')]);
+        const p = cat.find((x) => String(x.id) === id);
+        const hist = [];
+        Object.entries(all || {}).forEach(([fid, f]) => (f.lines || []).forEach((l) => {
+          if (String(l.qbId || l.sku || '') !== id) return;
+          const pz = Number(l.pz) > 1 ? Number(l.pz) : 0, cc = Number(l.costo_caja) || 0;
+          hist.push({ fid, proveedor: f.proveedor || '', factura: f.factura || '', fecha: f.fecha || '', ts: f.ts || 0, by: f.by || '',
+            producto: l.producto || '', cantidad: Number(l.cantidad) || 0, empaque: l.empaque || '', costo: r2(cc), pz, costoUnidad: pz ? r2(cc / pz) : r2(cc),
+            precio: Number(l.precio_nuevo) > 0 ? r2(l.precio_nuevo) : r2(Number(l.precio_antes) || 0), aplicado: !!l.aplicado });
+        }));
+        hist.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || b.ts - a.ts);
+        return res.json({
+          producto: p ? corto(p) : { id, name: (it && it.Name) || '', upc: '', codigo: '', photo: '', price: r2((it && it.UnitPrice) || 0), stock: 0, pack: '', cat: '', brand: '' },
+          qb: it ? { name: it.Name, sku: it.Sku || '', cost: r2(it.PurchaseCost || 0), price: r2(it.UnitPrice || 0), qty: Number(it.QtyOnHand) || 0, active: it.Active !== false } : null,
+          hist: hist.slice(0, 40),
+        });
+      }
       case 'vend_actividad': {
         // Comportamiento del vendedor (InSitu): visitas, pedidos y rastreo por día. Solo Oscar, Luis y Diego.
         if (RECIBO_ONLY.includes(who) || COSTEO_ONLY.includes(who)) return res.status(403).json({ error: 'Sin permiso' });
