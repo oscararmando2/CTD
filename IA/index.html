@@ -248,6 +248,11 @@
     <section id="cosHead" class="cos-head" hidden></section>
     <section id="cosKpis" class="kpis" hidden></section>
     <section id="cosList" class="ord-list" aria-live="polite"></section>
+    <section class="ord-recent" id="cqSec" hidden>
+      <p class="lbl">Consultar producto <small>(costo y facturas donde vino)</small></p>
+      <label class="field fech-search"><span>Buscar</span><input id="cqQ" type="search" placeholder="SKU, nombre, UPC o código del proveedor" autocomplete="off" enterkeyhint="search"></label>
+      <div id="cqRes" class="cq-res" aria-live="polite"></div>
+    </section>
     <section class="ord-recent">
       <p class="lbl">Facturas guardadas <small>(todos ven lo mismo)</small></p>
       <div id="cosRecent" class="hist-list"></div>

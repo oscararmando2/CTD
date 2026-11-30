@@ -268,6 +268,7 @@
     $$('#viewTabs button').forEach((b) => { b.hidden = !!only && !only.includes(b.dataset.v); });
     $('#histBtn').hidden = !!only;
     $('#repBtn').hidden = !['Oscar', 'Luis'].includes(name); // reporte contable: solo Oscar y Luis
+    cqVisible(); // consultar producto (costos): no para Jonathan ni Rocío
     if (only) {
       if (!only.includes(S.view)) S.view = only[0];
       $('#dropzone').hidden = true;
@@ -3158,11 +3159,14 @@
       return;
     }
     const b = e.target.closest('[data-c="open"]'); if (!b) return;
+    abrirCosteo(b.closest('.hist-item').dataset.cid);
+  });
+  async function abrirCosteo(cid) {
     try {
-      const { factura: f } = await cosCall('get', { id: b.closest('.hist-item').dataset.cid });
+      const { factura: f } = await cosCall('get', { id: cid });
       C.head = { ...f, dudas: [] };
       C.lines = (f.lines || []).map((l, i) => ({ i, ...l, photo: (S.products.find((p) => String(p.id) === l.sku) || {}).photo, aplicar: false, result: l.aplicado ? { ok: true } : null, alta: l.nuevo ? { name: l.nombre, sku: l.upc, photo: '' } : null }));
-      C.saved = true; C.applied = true; C.dup = null; C.recibo = null; C.reciboNota = ''; C.savedId = b.closest('.hist-item').dataset.cid;
+      C.saved = true; C.applied = true; C.dup = null; C.recibo = null; C.reciboNota = ''; C.savedId = cid;
       C.bodega = f.bodega || null; C.bill = f.po ? { ...f.po, tipo: 'po' } : f.bill ? { ...f.bill, tipo: 'bill' } : null;
       await ligarNuevosEnQb();
       renderCosteo();
@@ -3178,7 +3182,7 @@
       }
       window.scrollTo({ top: $('#cosHead').offsetTop - 80, behavior: 'smooth' });
     } catch (err) { toast(err.message); }
-  });
+  }
 
   // Pega lo que revisó bodega a los renglones de Costeo (por posición, o por código / nombre si se subieron por separado)
   function attachRecibo(r) {
@@ -6406,6 +6410,59 @@
       doc.text(`Página ${i} de ${total}`, W - M, H - 22, { align: 'right' });
     }
     return doc;
+  }
+
+  /* ================= CONSULTAR PRODUCTO (Costeo) =================
+   * Luis/Oscar/Diego buscan por SKU, nombre, UPC o código y ven el costo de QuickBooks, el precio, el margen
+   * y las facturas de Costeo donde vino (la última primero), con botón para abrir cada una. */
+  const CQ = { t: 0, sel: null };
+  function cqVisible() { const sec = $('#cqSec'); if (sec) sec.hidden = !!onlyView(); }
+  $('#cqQ').addEventListener('input', () => { clearTimeout(CQ.t); CQ.t = setTimeout(cqBuscar, 350); });
+  $('#cqQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(CQ.t); cqBuscar(); } });
+  async function cqBuscar() {
+    const q = $('#cqQ').value.trim(), box = $('#cqRes');
+    if (q.length < 2) { box.innerHTML = ''; return; }
+    box.innerHTML = '<p class="data-info">Buscando…</p>';
+    try {
+      const d = await cosCall('producto_consulta', { q });
+      if ($('#cqQ').value.trim() !== q) return;
+      if (!d.items.length) { box.innerHTML = '<p class="data-info">No encontré ese producto.</p>'; return; }
+      if (d.items.length === 1) { cqDetalle(d.items[0].id); return; }
+      box.innerHTML = d.items.map((p) => `<button type="button" class="cq-pick" data-cq="${esc(p.id)}">${p.photo ? `<img src="${esc(p.photo)}" alt="" loading="lazy">` : '<span class="cq-ph"></span>'}<div><b>${esc(p.name)}</b><span>Código ${esc(p.id)}${p.upc ? ' · UPC ' + esc(p.upc) : ''}${p.soloQb ? ' · solo en QuickBooks' : ''}</span></div></button>`).join('');
+    } catch (e) { box.innerHTML = `<p class="data-info">${esc(e.message)}</p>`; }
+  }
+  $('#cqRes').addEventListener('click', (e) => {
+    const p = e.target.closest('[data-cq]'); if (p) { cqDetalle(p.dataset.cq); return; }
+    const o = e.target.closest('[data-cqopen]'); if (o) { abrirCosteo(o.dataset.cqopen); return; }
+    if (e.target.closest('[data-cqback]')) cqBuscar();
+  });
+  async function cqDetalle(id) {
+    const box = $('#cqRes');
+    box.innerHTML = '<p class="data-info">Leyendo QuickBooks y las facturas…</p>';
+    try {
+      const d = await cosCall('producto_consulta', { id });
+      const p = d.producto || {}, qb = d.qb || {}, h = d.hist || [];
+      const costo = qb.cost || 0, precio = qb.price || p.price || 0;
+      const mg = precio > 0 ? ((precio - costo) / precio * 100) : null;
+      const ult = h[0];
+      const aviso = ult && costo > 0 && Math.abs(ult.costoUnidad - costo) / Math.max(costo, ult.costoUnidad) > 0.35
+        ? `<p class="cq-warn">Ojo: el costo de QuickBooks (${money(costo)}) no cuadra con la última factura (${money(ult.costoUnidad)}${ult.pz ? ` por pieza · ${money(ult.costo)} la caja de ${ult.pz}` : ''}). Puede estar mal capturado.</p>` : '';
+      const filas = h.map((x, i) => {
+        const prev = h[i + 1], dif = prev ? x.costoUnidad - prev.costoUnidad : 0;
+        const fl = prev && Math.abs(dif) >= 0.005 ? ` <span class="${dif > 0 ? 'cq-up' : 'cq-down'}">${dif > 0 ? '▲' : '▼'} ${money(Math.abs(dif))}</span>` : '';
+        return `<tr class="${i === 0 ? 'last' : ''}"><td>${esc(x.fecha || fmtTs(x.ts))}</td><td>${esc(x.proveedor)}<br><small>#${esc(x.factura)}</small></td><td class="r cq-hide">${nfmt(x.cantidad)}</td><td class="r">${money(x.costo)}${x.pz ? `<br><small>${money(x.costoUnidad)} c/u (${x.pz})</small>` : ''}${fl}</td><td class="r"><button type="button" class="btn btn-ghost btn-sm" data-cqopen="${esc(x.fid)}">Ver</button></td></tr>`;
+      }).join('');
+      box.innerHTML = `<div class="cq-card">
+        <div class="cq-top">${p.photo ? `<img src="${esc(p.photo)}" alt="">` : ''}<div><h3>${esc(p.name || qb.name || '')}</h3>
+          <p>Código ${esc(id)}${qb.sku ? ' · SKU ' + esc(qb.sku) : ''}${p.upc ? ' · UPC ' + esc(p.upc) : ''}${p.pack ? ' · se vende por ' + esc(p.pack.toLowerCase()) : ''}</p>
+          <p>${p.brand ? esc(p.brand) + ' · ' : ''}${p.cat ? esc(p.cat) + ' · ' : ''}Existencia: ${nfmt(p.stock || 0)}${qb.active === false ? ' · <b>inactivo en QuickBooks</b>' : ''}</p></div></div>
+        <div class="cq-kpis"><div><small>Costo QuickBooks</small><b>${money(costo)}</b></div><div><small>Precio de venta</small><b>${money(precio)}</b></div><div><small>Margen</small><b>${mg == null ? '—' : mg.toFixed(1) + '%'}</b></div><div><small>Última factura</small><b>${ult ? money(ult.costoUnidad) : '—'}</b></div></div>
+        ${aviso}
+        ${h.length ? `<table class="cq-tab"><thead><tr><th>Fecha</th><th>Proveedor · factura</th><th class="r cq-hide">Cajas</th><th class="r">Costo</th><th></th></tr></thead><tbody>${filas}</tbody></table>`
+          : '<p class="data-info">No ha venido en ninguna factura de Costeo.</p>'}
+        <p class="data-info" style="margin-top:10px"><button type="button" class="btn-link" data-cqback>← Volver a los resultados</button> · Solo cuenta las facturas que pasaron por Costeo.</p>
+      </div>`;
+    } catch (e) { box.innerHTML = `<p class="data-info">${esc(e.message)}</p>`; }
   }
 
   /* ================= INICIO ================= */
