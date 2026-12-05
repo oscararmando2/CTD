@@ -1230,12 +1230,29 @@
     }
     // Periodos (desde–hasta) que ya empezaron, de los últimos 90 días
     const per = {};
-    qbAll.filter((e) => ['activo', 'terminado', 'omitido'].includes(e.status) && e.from <= today && e.to >= addDays(today, -90))
+    qbAll.filter((e) => (['activo', 'terminado', 'omitido'].includes(e.status) && e.from <= today && e.to >= addDays(today, -90)) || (e.status === 'programado' && e.from > today))
       .forEach((e) => { (per[`${e.from}|${e.to}`] = per[`${e.from}|${e.to}`] || []).push(e); });
     const keys = Object.keys(per).sort().reverse();
     if (!keys.length) { sec.hidden = true; return; }
     if (!resSel || !per[resSel]) resSel = keys.find((k) => k.split('|')[1] < today) || keys[0]; // el último que ya terminó
-    const [from, to] = resSel.split('|'), enCurso = to >= today;
+    const [from, to] = resSel.split('|'), enCurso = to >= today, enEspera = from > today;
+    const chips = keys.length > 1 ? `<div class="pills res-per">${keys.slice(0, 7).map((k) => { const [a, b] = k.split('|'); return `<button type="button" data-res="${k}" class="${k === resSel ? 'on' : ''}">${fmtD(a)} – ${fmtD(b)}${a > today ? ' · en espera' : ''}</button>`; }).join('')}</div>` : '';
+    RES = { per, keys, today };
+    if (enEspera) {
+      // Todavía no empieza: no hay resultados, solo lo que ya está programado para esas fechas
+      const lista = per[resSel].slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      sec.hidden = false;
+      sec.innerHTML = `
+      <div class="vig-h"><p class="lbl">Resultados de especiales <small>(en espera: empieza el ${fmtD(from)})</small></p>
+        <div class="res-dl"><button type="button" class="btn btn-ghost btn-sm" data-reshoja>${icon('download')}PDF / imagen para clientes</button></div></div>
+      ${chips}
+      <div class="res-kpis"><div class="fs"><span class="lbl">Productos programados</span><b>${lista.length}</b><small>${fmtD(from)} – ${fmtD(to)}</small></div></div>
+      <div class="res-list">${lista.map((e) => { const p = S.products.find((x) => String(x.id) === String(e.sku)) || {}; const reg = e.original ?? e.regular; const off = reg ? Math.round((reg - e.special) / reg * 100) : null;
+        return `<div class="res-r"><div class="vig-ph">${p.photo ? `<img src="${esc(p.photo)}" alt="" loading="lazy">` : ''}</div>
+        <div class="res-m"><b>${esc(e.name || e.qbName)}</b><small>${money(e.special)}${reg ? ` · antes ${money(reg)}` : ''}${off ? ` · -${off}%` : ''} · programó ${esc(e.by || '')}</small></div>
+        <span class="pill">en espera</span></div>`; }).join('')}</div>`;
+      return;
+    }
     const rows = resultadosDe(per[resSel], today).sort((a, b) => (b.lift ?? 9) - (a.lift ?? 9));
     const tot = rows.reduce((a, r) => a + r.durante, 0), esp = rows.reduce((a, r) => a + r.esperado, 0);
     const liftT = esp > 0 ? tot / esp - 1 : null, venta = rows.reduce((a, r) => a + r.venta, 0);
@@ -1243,11 +1260,10 @@
     const tag = (r) => (r.lift == null ? '<span class="pill ok">se movió (antes no se vendía)</span>' : r.lift > 0.2 ? `<span class="pill ok">funcionó · +${Math.round(r.lift * 100)}%</span>`
       : r.lift >= -0.1 ? `<span class="pill">igual que siempre${r.lift ? ` · ${r.lift > 0 ? '+' : ''}${Math.round(r.lift * 100)}%` : ''}</span>` : `<span class="pill bad">bajó · ${Math.round(r.lift * 100)}%</span>`);
     sec.hidden = false;
-    RES = { per, keys, today };
     sec.innerHTML = `
       <div class="vig-h"><p class="lbl">Resultados de especiales${enCurso ? ' <small>(en curso, hasta ayer)</small>' : ''}</p>
-        <div class="res-dl"><button type="button" class="btn btn-ghost btn-sm" data-resdl="pdf">${icon('download')}PDF</button><button type="button" class="btn btn-ghost btn-sm" data-resdl="xls">${icon('download')}Excel</button>${keys.length > 1 ? `<button type="button" class="btn btn-ghost btn-sm" data-resdl="todos">${icon('download')}Excel todos</button>` : ''}</div></div>
-      ${keys.length > 1 ? `<div class="pills res-per">${keys.slice(0, 6).map((k) => { const [a, b] = k.split('|'); return `<button type="button" data-res="${k}" class="${k === resSel ? 'on' : ''}">${fmtD(a)} – ${fmtD(b)}</button>`; }).join('')}</div>` : ''}
+        <div class="res-dl"><button type="button" class="btn btn-ghost btn-sm" data-reshoja>${icon('download')}Hoja para clientes</button><button type="button" class="btn btn-ghost btn-sm" data-resdl="pdf">${icon('download')}PDF</button><button type="button" class="btn btn-ghost btn-sm" data-resdl="xls">${icon('download')}Excel</button>${keys.length > 1 ? `<button type="button" class="btn btn-ghost btn-sm" data-resdl="todos">${icon('download')}Excel todos</button>` : ''}</div></div>
+      ${chips}
       <div class="res-kpis">
         <div class="fs"><span class="lbl">Cajas vendidas</span><b>${nfmt(tot)}</b><small>normal ~${nfmt(r2(esp))}</small></div>
         <div class="fs ${liftT == null ? '' : liftT > 0.2 ? 'good' : liftT < -0.1 ? 'hot' : ''}"><span class="lbl">Contra lo normal</span><b>${liftT == null ? '—' : `${liftT >= 0 ? '+' : ''}${Math.round(liftT * 100)}%`}</b><small>${nfmt(r2(tot - esp))} cajas ${tot >= esp ? 'extra' : 'menos'}</small></div>
@@ -1329,6 +1345,13 @@
   }
   $('#resultados').addEventListener('click', (e) => {
     const dl = e.target.closest('[data-resdl]'); if (dl) { descargarResultados(dl.dataset.resdl).catch((err) => toast('No se pudo: ' + err.message)); return; }
+    if (e.target.closest('[data-reshoja]')) {
+      // Hoja para clientes (PDF / imagen) solo con los especiales de ese periodo
+      const lista = (RES && RES.per[resSel]) || []; if (!lista.length) return;
+      const antes = vigData; vigData = lista; const cards = vigToCards(); vigData = antes;
+      sheetCards = cards; sheetCat = null; sheetReport = null; sheetTheme = null; buildSheet(); openModal('#clientModal'); fitPages();
+      return;
+    }
     const b = e.target.closest('[data-res]'); if (!b) return; resSel = b.dataset.res; renderResultados(ymd(new Date()));
   });
 
