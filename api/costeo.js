@@ -10,7 +10,7 @@
 //   recibo_costeado → la factura ya pasó por Costeo;  lotes → caducidades por producto (lote = fecha)
 // QuickBooks es el dueño de productos y precios: InSitu recibe los cambios en su sincronización (cada hora).
 const crypto = require('crypto');
-const { insituGet, insituPost, RECIBO_ONLY, COSTEO_ONLY, cors, verifyUser, bearer, db, qb, qbQuery, qbItem, log, todayCT, r2, same, env, matchOne, norm } = require('./_lib');
+const { insituGet, insituPost, lotesDb, RECIBO_ONLY, COSTEO_ONLY, cors, verifyUser, bearer, db, qb, qbQuery, qbItem, log, todayCT, r2, same, env, matchOne, norm } = require('./_lib');
 
 const MODEL = 'claude-opus-5';
 const MAX_IMAGES = 12;
@@ -1114,7 +1114,7 @@ module.exports = async (req, res) => {
         // La IA (con la existencia de InSitu) guarda cuánto queda de cada fecha; solo baja, nunca sube
         const items = (Array.isArray(body.items) ? body.items : []).slice(0, 500);
         const up = {}, now = Date.now();
-        const lotesAll = (await db('GET', 'lotes')) || {};
+        const lotesAll = (await lotesDb());
         items.forEach((x) => {
           const sku = codeKey(x.sku), fecha = ymdOk(x.fecha), r = Number(x.r);
           if (!sku || !fecha || !(r >= 0)) return;
@@ -1139,7 +1139,7 @@ module.exports = async (req, res) => {
         // { sku: { nombre, fechas: { 'YYYY-MM-DD': cajas recibidas con esa caducidad } } }
         // Lo que queda de cada fecha: si ya se ajustó con la existencia real (aj = {r, ts}), cuenta ese resto
         // más lo que entró después; si llega a 0 la fecha queda cerrada. 'prev' = fechas que ha tenido (para "¿la misma?")
-        const all = (await db('GET', 'lotes')) || {};
+        const all = (await lotesDb());
         const out = {};
         Object.entries(all).forEach(([sku, v]) => {
           const fechas = {};
@@ -1186,7 +1186,7 @@ function loteVivoEn(x, t) {
 async function avisosTienda() {
   const hoy = todayCT(), dHoy = Date.parse(hoy + 'T12:00:00Z');
   const dias = (d) => Math.round((Date.parse(d + 'T12:00:00Z') - dHoy) / 864e5);
-  const lotes = (await db('GET', 'lotes')) || {};
+  const lotes = (await lotesDb());
   const cand = {};
   Object.entries(lotes).forEach(([sku, v]) => {
     const fs = Object.entries(v.f || {}).filter(([d]) => /^\d{4}-\d{2}-\d{2}$/.test(d));

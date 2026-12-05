@@ -233,6 +233,15 @@ async function matchOne(p) {
 }
 
 
+// lotes/ completo. Firebase devuelve un arreglo (con huecos null) cuando las llaves son números chicos
+// (SKUs como 1, 2, 3…): se pasa siempre a objeto { sku: {...} } y se quitan los vacíos
+async function lotesDb() {
+  const raw = (await db('GET', 'lotes')) || {};
+  const out = {};
+  Object.entries(raw).forEach(([sku, v]) => { if (v && typeof v === 'object') out[sku] = v; });
+  return out;
+}
+
 // Lo que queda de cada fecha de caducidad (lotes/): con ajuste {r, ts} cuenta ese resto + lo que entró después
 function loteQueda(x) {
   const es = Object.values((x && x.e) || {});
@@ -271,7 +280,7 @@ async function insituPost(path, payload) {
 }
 
 module.exports = {
-  loteQueda, insituGet, insituPost,
+  loteQueda, lotesDb, insituGet, insituPost,
   cors, verifyUser, bearer, db, qbTokenRequest, tokenRecord, qbAuth, qb, qbQuery, qbItem, qbSetPrice, tick, log,
   todayCT, r2, same, QB_ENV, IA_URL, REDIRECT_URI, env, matchOne, similar, norm, RECIBO_ONLY, COSTEO_ONLY,
 };
