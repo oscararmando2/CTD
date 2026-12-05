@@ -3,7 +3,7 @@
 // 2) Renueva la copia del catálogo (con existencia) que usan Jonathan y Rocío.
 // 3) Ajusta las fechas de caducidad a la existencia real (sale primero la más vieja; en 0 se cierra).
 // GET sin datos sensibles en la respuesta; se salta si ya corrió hace menos de 40 minutos.
-const { db, loteQueda, r2, tick } = require('./_lib');
+const { db, loteQueda, lotesDb, r2, tick } = require('./_lib');
 
 const INSITU = 'https://app.b2bmobilesales.com/api/v1';
 const MIN_GAP = 10 * 60 * 1000; // la tarea corre cada 15 min; además la IA la pide al aplicar facturas, recibos y especiales
@@ -190,7 +190,7 @@ module.exports = async (req, res) => {
     await db('PUT', 'catalogo', { at: Date.now(), by: 'auto', items });
 
     // Fechas de caducidad siguen a la existencia
-    const lotes = (await db('GET', 'lotes')) || {};
+    const lotes = (await lotesDb());
     const stockSku = {};
     items.forEach((p) => { stockSku[codeKey(p.id)] = p.stock; });
     const up = {}, now = Date.now();
