@@ -1598,6 +1598,7 @@
           <div class="acts">
             <button data-act="swap" type="button">${icon('refresh')}Cambiar</button>
             <button data-act="adj" type="button">${icon(c.open ? 'check' : 'pencil')}${c.open ? 'Listo' : 'Ajustar'}</button>
+            <button data-act="del" type="button" title="Quitar este especial de la propuesta">${icon('trash')}Quitar</button>
             ${c.kind === 'single' ? `<button data-act="fmt" type="button">${icon('gift')}${c.nx ? 'Precio directo' : 'Compra N + 1'}</button>` : ''}
             ${c.kind !== 'combo' ? `<button data-act="add" type="button">${icon('plus')}Agregar producto</button>` : ''}
             ${c.kind !== 'combo' ? `<button data-act="qb" type="button">${icon('qb')}QuickBooks</button>` : ''}
@@ -1673,6 +1674,14 @@
     const el = b.closest('.card');
     const c = S.cards.find((x) => x.uid === el.dataset.uid); if (!c) return;
     const act = b.dataset.act;
+    if (act === 'del') {
+      // Quitar la tarjeta completa (antes solo se podía "Cambiar"; las que agrega la estrategia no se podían sacar)
+      if (!confirm(`¿Quitar este especial de la propuesta?\n\n${c.title || c.items.map((i) => i.name).join(' + ')}`)) return;
+      S.cards = S.cards.filter((x) => x !== c);
+      render(false);
+      toast('Especial quitado');
+      return;
+    }
     if (act === 'pin') {
       c.pinned = !c.pinned;
       el.classList.toggle('pinned', c.pinned);
