@@ -1,0 +1,27 @@
+{
+  "_nota": "Productos que el proveedor factura POR CAJA pero CTD vende POR PIEZA. La llave puede ser el UPC del proveedor o el SKU de CTD (se ignoran guiones y mayusculas); el valor es cuantas piezas trae la caja. Con esto la IA divide el costo y multiplica la cantidad sola al mandar la orden a QuickBooks, sin que nadie marque nada. Si un producto se vende por caja, se pone 0 o se quita de aqui.",
+  "_como_agregar": "Toma las piezas por caja de la columna UNITS PER BOX de la factura (en Blue Arch tambien viene en el nombre como 'CJ 8'). Lo que se marque a mano en Costeo manda sobre este archivo.",
+  "piezas": {
+    "7423396000318": 8,
+    "7423396000509": 8,
+    "7423396000349": 7,
+    "7423396000479": 5,
+    "7423396000516": 7,
+    "7423396000363": 7,
+    "7423396000370": 7,
+    "7423396000493": 7,
+    "7423396000462": 9,
+    "7423396000486": 9,
+    "7423396000547": 9,
+    "7423396000554": 7,
+    "7423396000394": 9,
+
+    "CTD-1420": 8,
+    "CTD-1421": 8,
+    "CTD-1422": 7,
+    "CTD-1423": 5,
+    "CTD-1424": 7,
+    "CTD-1425": 7,
+    "CTD-1426": 7
+  }
+}
