@@ -778,7 +778,7 @@ module.exports = async (req, res) => {
         const units = {}, precioPz = {};
         ((cat && cat.items) || []).forEach((p) => { units[String(p.id)] = String(p.units || ''); precioPz[String(p.id)] = Number(p.price) || 0; });
         const skuCos = {}, skusPorProd = {};
-        ((cos && cos.lines) || []).forEach((l) => { const s = l.qbId || l.sku; if (s) { skuCos[norm(l.producto)] = { sku: String(s), pz: l.pz || 0 }; (skusPorProd[norm(l.producto)] = skusPorProd[norm(l.producto)] || new Set()).add(String(s)); } });
+        ((cos && cos.lines) || []).forEach((l) => { const s = l.qbId || l.sku; if (s) { skuCos[norm(l.producto)] = { sku: String(s), pz: l.pz || 0, pzSet: !!l.pzSet }; (skusPorProd[norm(l.producto)] = skusPorProd[norm(l.producto)] || new Set()).add(String(s)); } });
         // Lo que ligó Costeo manda sobre lo que encontró Recibo por UPC (ej. Mexiquense #128: el UPC daba MZ JAPONES y Costeo lo ligó a MANZELAZO)
         const ligadoCosteo = (l) => { const k = norm(l.producto), set = skusPorProd[k]; return set && set.size === 1 && /^\d+$/.test(skuCos[k].sku) ? skuCos[k].sku : ''; };
         // Renglones sin ligar: se buscan en QuickBooks por SKU (código del proveedor, ej. 5205) o UPC — ej. recién dado de alta en Costeo
@@ -801,6 +801,13 @@ module.exports = async (req, res) => {
           try { const it = await qbItem(sku); if (it && Number(it.UnitPrice) > 0) precioPz[sku] = Number(it.UnitPrice); } catch (e) { /* sigue */ }
         }
         const lines = [], faltan = [], sinLigarNo = [];
+        // Piezas fijas (Blue Arch): ¿el precio de la factura es por pieza o por caja? Lo decide el total impreso.
+        // Blue Arch #373: 5 cajas de 8 a $2.90 la PIEZA (total $2,450.50) → Costeo guardó 5 a $2.90 y la orden salía 115 piezas / $333.50
+        const linsF = (cos && cos.lines) || (rec && rec.lines) || [];
+        const totF = Number((cos && (cos.total_factura || cos.total_calculado)) || 0);
+        const sumCaja = linsF.reduce((a, x) => a + (Number(x.cantidad) || 0) * (Number(x.costo_caja) || 0), 0);
+        const sumPz = linsF.reduce((a, x) => { const n = pzFijo(x, x.qbId || x.sku) || 0; return a + (Number(x.cantidad) || 0) * (Number(x.costo_caja) || 0) * (n > 1 ? n : 1); }, 0);
+        const precioFijoEsPieza = totF > 0 && sumPz !== sumCaja && Math.abs(sumPz - totF) < Math.abs(sumCaja - totF);
         // Todo tal cual como lo revisó bodega: lo que no llegó va en 0 y lo que sobró (agregado) va con su nota
         ((rec && rec.lines) || (cos && cos.lines) || []).forEach((l) => {
           const cajas = revisado ? (l.estado === 'ok' ? Number(l.recibido ?? l.cantidad) || 0 : l.estado === 'parcial' ? Number(l.recibido) || 0 : 0) : Number(l.cantidad) || 0;
@@ -819,8 +826,11 @@ module.exports = async (req, res) => {
           const memAp = (pzMem || {})[codeKey(sku)];
           const mem = memAp != null ? memAp : pzFijo(l, sku);
           // Lo que decidió Costeo para ESTE renglón manda (la factura puede venir en cajas o ya en piezas); la memoria solo si no hay Costeo
-          const deCosteo = cs.sku != null && cs.pz != null;
-          let pzL = deCosteo ? (cs.pz > 1 ? cs.pz : 0) : mem > 1 ? mem : 0;
+          const fijo = pzFijo(l, sku) || 0;
+          // Piezas fijas mandan si nadie lo marcó a mano en Costeo
+          const fijoManda = fijo > 1 && !cs.pzSet && !(memAp > 1);
+          const deCosteo = cs.sku != null && cs.pz != null && !fijoManda;
+          let pzL = fijoManda ? fijo : deCosteo ? (cs.pz > 1 ? cs.pz : 0) : mem > 1 ? mem : 0;
           // El total impreso del renglón manda: si cuadra con "cantidad en piezas × costo de una pieza", la cantidad ya son piezas
           // (pasó con Cortes iLAM1202: 256 piezas de Ketchup BB con el precio convertido a caja → la orden decía 8,192)
           let yaPiezas = false;
@@ -830,13 +840,15 @@ module.exports = async (req, res) => {
           // Si el costo del renglón no llega ni al precio de venta de UNA pieza, la factura ya viene en piezas: no se multiplica
           // (también cuando todavía no hay Costeo: iLAM1248 se mandó antes de costear y el Queso Doña Nita salió ×12)
           const yaEsPieza = precioPz[sku] > 0 && (Number(l.costo_caja) || 0) <= precioPz[sku] * 1.2;
-          if (pzL > 1 && yaEsPieza) pzL = 0;
+          if (fijoManda) yaPiezas = false; // la cantidad de Blue Arch siempre viene en cajas
+          if (pzL > 1 && yaEsPieza && !fijoManda) pzL = 0;
           const porPieza = pzL > 1 || (!deCosteo && mem == null && !yaEsPieza && /each|count|pieza|unit/i.test(units[sku] || ''));
           const n = pzL > 1 ? pzL : piezasDe(l);
           if (porPieza && !(n > 1)) { faltan.push(`${l.nombre || l.producto} (por pieza: no sé cuántas trae la caja)`); return; }
           const costo = Number(l.costo_caja) || 0;
           // yaPiezas y se vende por caja: las piezas de la factura se pasan a cajas (precio por caja)
-          const qty = porPieza ? (yaPiezas ? cajas : cajas * n) : yaPiezas ? r2(cajas / nCaja) : cajas, price = porPieza ? r2(costo / n) : r2(costo);
+          const qty = porPieza ? (yaPiezas ? cajas : cajas * n) : yaPiezas ? r2(cajas / nCaja) : cajas;
+          const price = porPieza ? (fijoManda && precioFijoEsPieza ? r2(costo) : r2(costo / n)) : r2(costo);
           lines.push({ DetailType: 'ItemBasedExpenseLineDetail', Amount: r2(qty * price), Description: (tag + String(l.nombre || l.producto || '') + (l.estado === 'parcial' ? ` · LLEGARON ${cajas} DE ${l.cantidad}` : '')).slice(0, 4000),
             ItemBasedExpenseLineDetail: { ItemRef: { value: sku }, Qty: qty, UnitPrice: price } });
         });
