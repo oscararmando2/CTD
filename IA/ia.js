@@ -347,6 +347,20 @@
     if (S.products.length) { applyVendors(S.products); if (S.view === 'ord' && !$('#workspace').hidden) { if (!O.lines.length && !O.touched) suggestOrder(); else renderOrders(); } }
   }).catch(() => {});
 
+  /* ---- Piezas por caja fijas (piezas-por-caja.json) ----
+   * Proveedores que facturan por caja pero cuyo producto CTD vende por pieza (Blue Arch).
+   * Evita que la orden de QuickBooks salga en cajas cuando el producto es nuevo y todavia
+   * no hay nada aprendido en Costeo. Lo que se marque a mano siempre manda sobre esto. */
+  const PZ_FIJO = {};
+  const pzKey = (v) => String(v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  fetch('piezas-por-caja.json').then((r) => r.json()).then((d) => {
+    Object.entries(d.piezas || {}).forEach(([k, v]) => { const kk = pzKey(k); if (kk) PZ_FIJO[kk] = Math.max(0, Math.round(Number(v) || 0)); });
+  }).catch(() => {});
+  const pzFijo = (l) => {
+    for (const v of [l.sku, l.upc, l.codigo_proveedor]) { const k = pzKey(v); if (k && PZ_FIJO[k] != null) return PZ_FIJO[k]; }
+    return null;
+  };
+
   /* ================= INSITU ================= */
   const Insitu = {
     token: () => (store.get(K_TOKEN, null) || {}).token || '',
@@ -2578,10 +2592,13 @@
   }
   function detectPieza(l) {
     const n = piezasCaja(l), local = store.get(PZ_KEY, {})[l.sku], srv = (C.pzMem || {})[String(l.sku || '').replace(/[.#$/[\]\s]+/g, '_')];
-    const man = local != null ? local : srv; // lo que ya se eligió/aprendió en Costeo
+    // Lo que se eligió/aprendió en Costeo manda; si no hay nada, las piezas fijas del archivo
+    const man = local != null ? local : srv != null ? srv : pzFijo(l);
     l.pzCaja = n;
     l.factPieza = 0;
-    if (man != null && !l.nuevo) {
+    // Tambien para los nuevos: si ya se dijo una vez que ese SKU se vende por pieza, vale aunque el
+    // producto todavia no exista en QuickBooks (Blue Arch: la factura viene en cajas y se vende por pieza)
+    if (man != null) {
       // Se vende por pieza, pero esta factura ya viene en piezas (precio ≈ costo de una pieza, ej. Cortes: Mayonesa BB 320 a $1.63): no se divide
       const r = l.costo_antes > 0 ? l.costo_caja / l.costo_antes : 0;
       if (man > 1 && ((r > 0.6 && r < 1.6) || (l.precio_antes > 0 && l.costo_caja <= l.precio_antes * 1.2))) { l.pz = 0; l.pzSet = false; l.factPieza = man; return; }
@@ -3047,7 +3064,8 @@
       if (!(n > 1)) return;
       l.pz = n;
     }
-    if (!l.nuevo) { const m = store.get(PZ_KEY, {}); m[l.sku] = l.pz; store.set(PZ_KEY, m); }
+    // Se recuerda tambien en los nuevos (en cuanto tienen SKU), para que la siguiente factura entre sola
+    if (l.sku) { const m = store.get(PZ_KEY, {}); m[l.sku] = l.pz; store.set(PZ_KEY, m); }
     decide(l); C.saved = false; renderCosteo();
   });
   // Ligar un "nuevo" a un producto que ya existe

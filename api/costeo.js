@@ -66,6 +66,23 @@ const SCHEMA = {
 
 const vendorKey = (v) => norm(v).replace(/\b(llc|inc|corp|co|sa|de|cv|s a|distributors?|distribuitors?)\b/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'sin-proveedor';
 const codeKey = (c) => String(c || '').trim().replace(/[.#$/[\]\s]+/g, '_').slice(0, 60);
+// Piezas por caja fijas (IA/piezas-por-caja.json): proveedores que facturan por caja y el producto
+// se vende por pieza (Blue Arch). Sirve cuando la orden se manda sin pasar por Costeo.
+let PZ_FIJO = {};
+try {
+  const d = require('../IA/piezas-por-caja.json');
+  Object.entries(d.piezas || {}).forEach(([k, v]) => {
+    const kk = String(k).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (kk) PZ_FIJO[kk] = Math.max(0, Math.round(Number(v) || 0));
+  });
+} catch (e) { PZ_FIJO = {}; }
+const pzFijo = (l, sku) => {
+  for (const v of [sku, l && l.sku, l && l.upc, l && l.codigo_proveedor]) {
+    const k = String(v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (k && PZ_FIJO[k] != null) return PZ_FIJO[k];
+  }
+  return null;
+};
 const cleanName = (s) => String(s || '').replace(/[:\t\n\r]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
 
 async function parseInvoice(images) {
@@ -780,7 +797,7 @@ module.exports = async (req, res) => {
           const cs = skuCos[norm(l.producto)] || {};
           const sku = String(ligadoCosteo(l) || l.qbId || l.sku || cs.sku || '');
           if (!/^\d+$/.test(sku) || precioPz[sku] > 0) continue;
-          if (!(cs.pz > 1) && !(((pzMem || {})[codeKey(sku)] || 0) > 1) && !/each|count|pieza|unit/i.test(units[sku] || '')) continue;
+          if (!(cs.pz > 1) && !(((pzMem || {})[codeKey(sku)] || 0) > 1) && !((pzFijo(l, sku) || 0) > 1) && !/each|count|pieza|unit/i.test(units[sku] || '')) continue;
           try { const it = await qbItem(sku); if (it && Number(it.UnitPrice) > 0) precioPz[sku] = Number(it.UnitPrice); } catch (e) { /* sigue */ }
         }
         const lines = [], faltan = [], sinLigarNo = [];
@@ -798,7 +815,9 @@ module.exports = async (req, res) => {
             return;
           }
           if (!/^\d+$/.test(sku)) { faltan.push(l.nombre || l.producto); return; }
-          const mem = (pzMem || {})[codeKey(sku)];
+          // Lo aprendido en Costeo manda; si no hay nada, las piezas fijas del archivo
+          const memAp = (pzMem || {})[codeKey(sku)];
+          const mem = memAp != null ? memAp : pzFijo(l, sku);
           // Lo que decidió Costeo para ESTE renglón manda (la factura puede venir en cajas o ya en piezas); la memoria solo si no hay Costeo
           const deCosteo = cs.sku != null && cs.pz != null;
           let pzL = deCosteo ? (cs.pz > 1 ? cs.pz : 0) : mem > 1 ? mem : 0;
