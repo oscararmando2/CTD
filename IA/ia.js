@@ -3450,9 +3450,12 @@
       if (!p || p.stock == null) return;
       let left = Math.max(0, p.stock);
       Object.keys(v.fechas).sort().reverse().forEach((d) => { // nueva → vieja
-        const f = v.fechas[d], queda = Math.min(f.q, left);
+        const f = v.fechas[d];
+        // recién puesta (Recibo o a mano): puede que aún no llegue a InSitu; no se toca y tampoco cuenta contra la existencia
+        // (si contara, cerraba las fechas viejas y luego aparecían cajas "sin fecha")
+        if (!f.all && Date.now() - (f.ts || 0) < 10 * 864e5) return; // las puestas a mano ya están en la bodega: cuentan
+        const queda = Math.min(f.q, left);
         left -= queda;
-        if (Date.now() - (f.ts || 0) < 10 * 864e5) return; // recién puesta (Recibo o a mano): el inventario aún no llega a InSitu
         if (queda < f.q - 0.01) { items.push({ sku, fecha: d, r: queda }); if (queda > 0) f.q = r2(queda); else delete v.fechas[d]; }
       });
     });
