@@ -1158,7 +1158,6 @@ module.exports = async (req, res) => {
         return res.json({ ok: true, n: Object.keys(up).length });
       }
       case 'avisos_tienda': {
-        if (RECIBO_ONLY.includes(who)) return res.status(403).json({ error: 'Sin permiso' });
         const c = await db('GET', 'avisosTienda');
         if (!body.force && c && c.at && Date.now() - c.at < 2 * 3600e3) return res.json(c);
         const list = await avisosTienda();
@@ -1259,7 +1258,7 @@ async function avisosTienda() {
   return out.sort((a, b) => a.dias - b.dias || a.tienda.localeCompare(b.tienda)).slice(0, 300);
 }
 const NOV_TIPOS = ['damaged', 'missing item', 'short date format', 'spare'];
-const RECIBO_ACTIONS = ['ord_list', 'ord_save', 'ordenes_data', 'novedad_num', 'qb_bill', 'recibo_inventario', 'parse', 'map', 'lookup', 'catalogo', 'recibo_find', 'lote_add', 'lote_del', 'recibo_save', 'recibo_list', 'recibo_get', 'lotes'];
+const RECIBO_ACTIONS = ['ord_list', 'ord_save', 'ordenes_data', 'novedad_num', 'qb_bill', 'recibo_inventario', 'parse', 'map', 'lookup', 'catalogo', 'recibo_find', 'lote_add', 'lote_del', 'recibo_save', 'recibo_list', 'recibo_get', 'lotes', 'avisos_tienda'];
 const DAY_MS = 86400000;
 const ESTADOS = ['', 'ok', 'parcial', 'no', 'pendiente'];
 // Reporte de QuickBooks → filas planas: { n: nivel, t: 'h' encabezado | 'd' dato | 's' total, g: grupo, c: [texto de cada columna] }
