@@ -4335,7 +4335,7 @@
   }
   /* ---- Avisos a tiendas: el lote que se llevó una tienda ya va a vencer y no ha vuelto a comprar ---- */
   const AV = { list: null, at: 0, busy: null, all: false };
-  const avOk = () => !ONLY[S.who] || ONLY[S.who].includes('cred'); // Jonathan (bodega) no
+  const avOk = () => true; // todos: Jonathan (bodega) también los ve, igual que Oscar (sin costos)
   function loadAvisos(force) {
     if (!avOk()) return Promise.resolve([]);
     if (!force && AV.list && Date.now() - AV.at < 30 * 60000) return Promise.resolve(AV.list);
@@ -6017,6 +6017,20 @@
     if (v === 'custom') return { desde: $('#repDesde').value, hasta: $('#repHasta').value };
     return {};
   }
+  // Sincronizar: pide al servidor que lea InSitu ya (existencia, fechas, catálogo, especiales) y recarga la IA
+  $('#syncBtn').addEventListener('click', async () => {
+    const b = $('#syncBtn'); if (b.disabled) return;
+    b.disabled = true; b.classList.add('spin');
+    toast('Sincronizando con InSitu… tarda como un minuto');
+    try {
+      const ctl = new AbortController(); setTimeout(() => ctl.abort(), 150000);
+      const r = await fetch('https://ctd-seven.vercel.app/api/insitu-cron?force=1', { signal: ctl.signal });
+      const d = await r.json().catch(() => ({}));
+      if (d && d.skipped === 'en curso') toast('Ya se estaba sincronizando; recargo con lo más nuevo');
+      else if (d && d.ok === false) toast('No se pudo sincronizar: ' + (d.error || 'error'));
+    } catch (e) { /* aunque tarde o falle, se recarga con lo que haya */ }
+    location.reload();
+  });
   $('#repBtn').addEventListener('click', () => { $('#repMsg').textContent = ''; openModal('#repModal'); });
   $('#repPer').addEventListener('change', (e) => { $('#repFechas').hidden = e.target.value !== 'custom'; });
   $('#repGo').addEventListener('click', async () => {
