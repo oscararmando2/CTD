@@ -3,7 +3,7 @@
 // 2) Renueva la copia del catálogo (con existencia) que usan Jonathan y Rocío.
 // 3) Ajusta las fechas de caducidad a la existencia real (sale primero la más vieja; en 0 se cierra).
 // GET sin datos sensibles en la respuesta; se salta si ya corrió hace menos de 40 minutos.
-const { db, loteQueda, lotesDb, r2, tick } = require('./_lib');
+const { db, qb, loteQueda, lotesDb, r2, tick } = require('./_lib');
 
 const INSITU = 'https://app.b2bmobilesales.com/api/v1';
 const MIN_GAP = 10 * 60 * 1000; // la tarea corre cada 15 min; además la IA la pide al aplicar facturas, recibos y especiales
@@ -195,9 +195,31 @@ module.exports = async (req, res) => {
     items.forEach((p) => { stockSku[codeKey(p.id)] = p.stock; });
     const up = {}, now = Date.now();
     let ajustes = 0;
+    // Recibos de los últimos 10 días cuya orden ya se recibió en QuickBooks (PO cerrada hace 12 h o más):
+    // QuickBooks pasa ese inventario a InSitu en la noche, así que ese lote ya está en la existencia
+    const poOk = {};
+    try {
+      const ids = new Set();
+      Object.values(lotes).forEach((v) => Object.values(v.f || {}).forEach((x) => {
+        if (!x || (x.vis || 0) > 0) return;
+        Object.entries(x.e || {}).forEach(([k, e]) => { if (!k.startsWith('m_') && now - (e.ts || 0) < 10 * 864e5) ids.add(k.split('_')[0]); });
+      }));
+      for (const id of [...ids].slice(0, 40)) {
+        const po = await db('GET', `recibos/${id}/po`);
+        if (!po || !po.id) continue;
+        try {
+          const P = ((await qb('GET', 'purchaseorder/' + po.id)) || {}).PurchaseOrder;
+          const upd = P && Date.parse((P.MetaData || {}).LastUpdatedTime || '');
+          if (P && P.POStatus === 'Closed' && upd && now - upd > 12 * 3600e3) poOk[id] = true;
+        } catch (e) { /* la borraron o QuickBooks no responde: sigue protegido */ }
+      }
+    } catch (e) { /* sigue sin esto */ }
     Object.entries(lotes).forEach(([sku, v]) => {
       if (!(sku in stockSku)) return;
       let left = Math.max(0, stockSku[sku]);
+      // Existencia de la corrida anterior: si después de un recibo la existencia brincó, ese lote ya entró a InSitu
+      const st = Number(stockSku[sku]) || 0, prev = v.st && typeof v.st.s === 'number' ? v.st : null;
+      if (!prev || prev.s !== st) up[`lotes/${sku}/st`] = { s: st, ts: now };
       Object.keys(v.f || {}).sort().reverse().forEach((d) => { // nueva → vieja
         const x = v.f[d] || {};
         const ents = Object.values(x.e || {});
@@ -205,8 +227,16 @@ module.exports = async (req, res) => {
         const lastE = ents.reduce((m, e) => Math.max(m, e.ts || 0), 0);
         // Lo que llegó en un Recibo entra al inventario de InSitu días después (orden → recibo en QuickBooks):
         // los primeros 10 días no se recorta, y si ya se había recortado a 0 en esos días, se regresa
-        const recien = now - lastE < 10 * 864e5;
-        const recortadoAntes = x.aj && (x.aj.ts || 0) - lastE < 10 * 864e5 && x.aj.r < total - 0.01;
+        // Ya llegó a InSitu (x.vis): su orden ya se recibió en QuickBooks, o la existencia subió al menos la mitad de lo recibido después del recibo.
+        // Desde ahí se recorta normal (Guaracha Redonda: recibida el 2 dic, agotada, seguía "vence en 45 días")
+        let vis = (x.vis || 0) > lastE;
+        const ksRec = Object.keys(x.e || {}).filter((k) => !k.startsWith('m_'));
+        if (!vis && ksRec.length && ksRec.every((k) => poOk[k.split('_')[0]])) { vis = true; up[`lotes/${sku}/f/${d}/vis`] = now; ajustes++; }
+        if (!vis && prev && prev.ts > lastE && total > 0 && (st - prev.s) >= total * 0.5) {
+          vis = true; up[`lotes/${sku}/f/${d}/vis`] = now; ajustes++;
+        }
+        const recien = !vis && now - lastE < 10 * 864e5;
+        const recortadoAntes = !vis && x.aj && (x.aj.ts || 0) - lastE < 10 * 864e5 && x.aj.r < total - 0.01;
         if (recien) { left -= Math.min(total, left); if (recortadoAntes) { up[`lotes/${sku}/f/${d}/aj`] = null; ajustes++; } return; }
         const q = recortadoAntes ? total : loteQueda(x);
         if (!(q > 0)) return;
@@ -216,7 +246,7 @@ module.exports = async (req, res) => {
         else if (recortadoAntes) { up[`lotes/${sku}/f/${d}/aj`] = null; ajustes++; } // se regresa completo
       });
     });
-    if (ajustes) await db('PATCH', '', up);
+    if (Object.keys(up).length) await db('PATCH', '', up);
     // Productos dados de alta en Costeo: cuando ya llegaron de QuickBooks a InSitu se les pone categoría, marca, código de barras y foto
     let altas = 0;
     try { await autoUnidades(prods); } catch (e) { /* sigue */ }
