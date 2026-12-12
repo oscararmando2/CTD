@@ -4701,7 +4701,7 @@
     const hoy = new Date(), hoyTxt = `${hoy.getDate()} ${MES[hoy.getMonth()]} ${hoy.getFullYear()}`;
     const vencidos = rows.filter((r) => r.dias < 0).sort((a, b) => (a.d < b.d ? -1 : 1));
     const riesgo = Object.entries(rk).map(([sku, k]) => ({ ...(rows.find((r) => r.sku === sku && r.d === k.d) || rows.find((r) => r.sku === sku) || {}), k }))
-      .filter((r) => r.nombre).sort((a, b) => b.k.sobran - a.k.sobran);
+      .filter((r) => r.nombre && r.k.dias <= 180).sort((a, b) => b.k.sobran - a.k.sobran); // lo grave: vence en 6 meses o menos
     const enRiesgo = new Set(riesgo.map((r) => r.sku + '|' + r.k.d));
     const v30 = rows.filter((r) => r.dias >= 0 && r.dias <= 30).sort((a, b) => a.dias - b.dias);
     const v60 = rows.filter((r) => r.dias > 30 && r.dias <= 60).sort((a, b) => a.dias - b.dias);
