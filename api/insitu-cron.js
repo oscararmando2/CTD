@@ -229,15 +229,19 @@ module.exports = async (req, res) => {
         // los primeros 10 días no se recorta, y si ya se había recortado a 0 en esos días, se regresa
         // Ya llegó a InSitu (x.vis): su orden ya se recibió en QuickBooks, o la existencia subió al menos la mitad de lo recibido después del recibo.
         // Desde ahí se recorta normal (Guaracha Redonda: recibida el 2 dic, agotada, seguía "vence en 45 días")
-        let vis = (x.vis || 0) > lastE;
         const ksRec = Object.keys(x.e || {}).filter((k) => !k.startsWith('m_'));
+        // Puesta a mano en "Ponle fecha": es mercancía que ya está en la bodega (y en InSitu), cuenta desde el primer día
+        let vis = (x.vis || 0) > lastE || (ents.length > 0 && !ksRec.length);
         if (!vis && ksRec.length && ksRec.every((k) => poOk[k.split('_')[0]])) { vis = true; up[`lotes/${sku}/f/${d}/vis`] = now; ajustes++; }
         if (!vis && prev && prev.ts > lastE && total > 0 && (st - prev.s) >= total * 0.5) {
           vis = true; up[`lotes/${sku}/f/${d}/vis`] = now; ajustes++;
         }
         const recien = !vis && now - lastE < 10 * 864e5;
         const recortadoAntes = !vis && x.aj && (x.aj.ts || 0) - lastE < 10 * 864e5 && x.aj.r < total - 0.01;
-        if (recien) { left -= Math.min(total, left); if (recortadoAntes) { up[`lotes/${sku}/f/${d}/aj`] = null; ajustes++; } return; }
+        // Lo recién recibido que todavía no entra a InSitu NO cuenta contra la existencia: si la tomara, las fechas viejas
+        // (las que sí están en la existencia) se recortaban a 0 y se cerraban para siempre; al llegar la mercancía nueva
+        // quedaban cajas "sin fecha" y Jona tenía que volver a ponerlas en cada entrega
+        if (recien) { if (recortadoAntes) { up[`lotes/${sku}/f/${d}/aj`] = null; ajustes++; } return; }
         const q = recortadoAntes ? total : loteQueda(x);
         if (!(q > 0)) return;
         const queda = Math.min(q, left);
