@@ -5,11 +5,15 @@
 const crypto = require('crypto');
 
 const ALLOWED_ORIGINS = ['https://www.centraltradedist.com', 'https://centraltradedist.com', 'https://ctd-seven.vercel.app'];
-const ALLOWED_EMAILS = ['oscar@ctd-ia.firebaseapp.com', 'luis@ctd-ia.firebaseapp.com', 'diego@ctd-ia.firebaseapp.com', 'jonathan@ctd-ia.firebaseapp.com', 'rocio@ctd-ia.firebaseapp.com'];
+const ALLOWED_EMAILS = ['oscar@ctd-ia.firebaseapp.com', 'luis@ctd-ia.firebaseapp.com', 'diego@ctd-ia.firebaseapp.com', 'jonathan@ctd-ia.firebaseapp.com', 'rocio@ctd-ia.firebaseapp.com', 'conector@ctd-ia.firebaseapp.com'];
 // Jonathan (bodega) solo usa Recibo: revisa lo que llegó y pone caducidades; no toca QuickBooks.
 const RECIBO_ONLY = ['Jonathan'];
 // Rocío solo usa Costeo: no programa especiales ni conecta QuickBooks.
 const COSTEO_ONLY = ['Rocio'];
+// Usuario de servicio del conector de Luis (Mexiquense): SOLO LECTURA, nada mas que la lista blanca
+// de abajo. No puede aplicar costeo, tocar precios en QuickBooks, crear ordenes ni escribir lotes.
+const LECTURA_ONLY = ['Conector'];
+const LECTURA_ACTIONS = ['clientes', 'facturas', 'ventas', 'por_caducar', 'lotes', 'vigentes', 'catalogo', 'avisos_tienda', 'ord_list', 'list', 'get'];
 const FIREBASE_WEB_KEY = 'AIzaSyBhJuY0Wdh_UeZL0KHNn5WofWYPhQiVTuU'; // llave web pública del proyecto ctd-ia
 const DB_URL = 'https://ctd-ia-default-rtdb.firebaseio.com';
 const IA_URL = 'https://www.centraltradedist.com/IA/';
@@ -283,4 +287,5 @@ module.exports = {
   loteQueda, lotesDb, insituGet, insituPost,
   cors, verifyUser, bearer, db, qbTokenRequest, tokenRecord, qbAuth, qb, qbQuery, qbItem, qbSetPrice, tick, log,
   todayCT, r2, same, QB_ENV, IA_URL, REDIRECT_URI, env, matchOne, similar, norm, RECIBO_ONLY, COSTEO_ONLY,
+  LECTURA_ONLY, LECTURA_ACTIONS,
 };

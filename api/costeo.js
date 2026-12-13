@@ -10,7 +10,7 @@
 //   recibo_costeado → la factura ya pasó por Costeo;  lotes → caducidades por producto (lote = fecha)
 // QuickBooks es el dueño de productos y precios: InSitu recibe los cambios en su sincronización (cada hora).
 const crypto = require('crypto');
-const { insituGet, insituPost, lotesDb, RECIBO_ONLY, COSTEO_ONLY, cors, verifyUser, bearer, db, qb, qbQuery, qbItem, log, todayCT, r2, same, env, matchOne, norm } = require('./_lib');
+const { insituGet, insituPost, lotesDb, loteQueda, RECIBO_ONLY, COSTEO_ONLY, LECTURA_ONLY, LECTURA_ACTIONS, cors, verifyUser, bearer, db, qb, qbQuery, qbItem, log, todayCT, r2, same, env, matchOne, norm } = require('./_lib');
 
 const MODEL = 'claude-opus-5';
 const MAX_IMAGES = 12;
@@ -165,6 +165,8 @@ module.exports = async (req, res) => {
   if (RECIBO_ONLY.includes(who) && !RECIBO_ACTIONS.includes(body.action)) return res.status(403).json({ error: 'Tu usuario solo tiene acceso a Recibo.' });
   // Rocío consulta fechas pero no las cambia
   if (COSTEO_ONLY.includes(who) && ['lote_add', 'lote_del', 'lote_ajuste'].includes(body.action)) return res.status(403).json({ error: 'Tu usuario solo puede consultar las fechas.' });
+  // El conector de Luis entra con su propio usuario y solo puede leer lo de la lista blanca
+  if (LECTURA_ONLY.includes(who) && !LECTURA_ACTIONS.includes(body.action)) return res.status(403).json({ error: 'Este usuario es de solo lectura.' });
 
   try {
     switch (body.action) {
@@ -1187,6 +1189,124 @@ module.exports = async (req, res) => {
         });
         return res.json({ lotes: out });
       }
+
+      /* ---------- Solo lectura para el conector de Luis (Mexiquense) ----------
+       * Devuelven el dato ya digerido. Ninguna escribe nada. */
+      case 'clientes': {
+        // Clientes de InSitu con la fecha de su ultimo pedido. Se cachea 30 min: barrer un ano de facturas es caro.
+        if (!CONECTOR_CACHE.cli || Date.now() - CONECTOR_CACHE.cliAt > 30 * 60000) {
+          const [cls, invs] = await Promise.all([
+            insituGet('/customers', {}, true),
+            insituGet('/invoices', { fromDate: diasAtras(365), toDate: todayCT() }, true),
+          ]);
+          const ult = {};
+          invs.forEach((inv) => {
+            if (invCancel(inv)) return;
+            const f = invYmd(inv.invoice_date || inv.invoice_ship_date);
+            if (!f) return;
+            [inv.client_branch_code, inv.client_nit, inv.account_number].forEach((k) => {
+              const c = String(k || ''); if (c && (!ult[c] || f > ult[c])) ult[c] = f;
+            });
+          });
+          CONECTOR_CACHE.cli = cls.filter((c) => !c.disabled && (c.branch_name || c.branch_code)).map((c) => {
+            const code = String(c.branch_code || c.id);
+            return { code, nombre: String(c.branch_name || c.branch_code), ciudad: c.ship_address_city || c.city || '',
+              estado: c.ship_address_state || c.state || '', telefono: str(c.phone || c.mobile, 30),
+              vendedor: c.mobile_user_login || '', ultimo_pedido: ult[code] || '' };
+          }).sort((a, b) => a.nombre.localeCompare(b.nombre));
+          CONECTOR_CACHE.cliAt = Date.now();
+        }
+        return res.json({ clientes: CONECTOR_CACHE.cli, n: CONECTOR_CACHE.cli.length });
+      }
+
+      case 'facturas': {
+        // Facturas y saldos desde QuickBooks, que es el dueno de las cuentas por cobrar.
+        const desde = ymdOk(body.desde) || diasAtras(180), hasta = ymdOk(body.hasta) || todayCT();
+        const cli = str(body.cliente, 120);
+        const esc = (s) => String(s).replace(/'/g, "\\'");
+        let where = `TxnDate >= '${desde}' AND TxnDate <= '${hasta}'`;
+        if (cli) where += ` AND CustomerRef = '${esc(cli)}'`;
+        const out = [];
+        for (let pos = 1; pos <= 2000; pos += 200) {
+          const q = await qbQuery(`SELECT * FROM Invoice WHERE ${where} STARTPOSITION ${pos} MAXRESULTS 200`);
+          const arr = q.Invoice || [];
+          arr.forEach((i) => out.push({
+            numero: i.DocNumber || '', fecha: i.TxnDate || '', vence: i.DueDate || '',
+            cliente: (i.CustomerRef && i.CustomerRef.name) || '', clienteId: (i.CustomerRef && i.CustomerRef.value) || '',
+            total: r2(Number(i.TotalAmt) || 0), saldo: r2(Number(i.Balance) || 0),
+            pagada: !(Number(i.Balance) > 0),
+            vencida: Number(i.Balance) > 0 && !!i.DueDate && i.DueDate < todayCT(),
+            productos: (i.Line || []).filter((l) => l.DetailType === 'SalesItemLineDetail').map((l) => ({
+              sku: (l.SalesItemLineDetail.ItemRef && l.SalesItemLineDetail.ItemRef.value) || '',
+              nombre: (l.SalesItemLineDetail.ItemRef && l.SalesItemLineDetail.ItemRef.name) || '',
+              cant: Number(l.SalesItemLineDetail.Qty) || 0, precio: r2(Number(l.SalesItemLineDetail.UnitPrice) || 0),
+              importe: r2(Number(l.Amount) || 0),
+            })),
+          }));
+          if (arr.length < 200) break;
+        }
+        const porCobrar = r2(out.reduce((a, x) => a + x.saldo, 0));
+        return res.json({ desde, hasta, facturas: out, n: out.length, por_cobrar: porCobrar,
+          vencido: r2(out.filter((x) => x.vencida).reduce((a, x) => a + x.saldo, 0)) });
+      }
+
+      case 'ventas': {
+        // Unidades vendidas por producto y por dia, de las facturas de InSitu. Para medir como le fue a un especial.
+        const desde = ymdOk(body.desde) || diasAtras(90), hasta = ymdOk(body.hasta) || todayCT();
+        const pide = new Set((Array.isArray(body.skus) ? body.skus : []).map((s) => String(s).trim()).filter(Boolean));
+        const invs = await insituGet('/invoices', { fromDate: desde, toDate: hasta }, true);
+        const prod = {};
+        invs.forEach((inv) => {
+          if (invCancel(inv)) return;
+          const f = invYmd(inv.invoice_date || inv.invoice_ship_date);
+          if (!f || f < desde || f > hasta) return;
+          (inv.invoiceDetailList || []).forEach((l) => {
+            const sku = String(l.product_code || '').trim();
+            if (!sku || (pide.size && !pide.has(sku))) return;
+            const p = (prod[sku] = prod[sku] || { sku, nombre: str(l.product_name || l.description, 120), unidades: 0, importe: 0, clientes: new Set(), d: {} });
+            const q = Number(l.quantity) || 0;
+            p.unidades += q;
+            p.importe += Number(l.invoice_detail_net_value) || q * (Number(l.product_price) || 0);
+            p.d[f] = r2((p.d[f] || 0) + q);
+            const c = String(inv.client_branch_code || inv.client_nit || ''); if (c) p.clientes.add(c);
+          });
+        });
+        const lista = Object.values(prod).map((p) => ({ ...p, unidades: r2(p.unidades), importe: r2(p.importe), clientes: p.clientes.size }))
+          .sort((a, b) => b.unidades - a.unidades);
+        return res.json({ desde, hasta, dias: Math.round((Date.parse(hasta) - Date.parse(desde)) / 864e5) + 1, productos: lista, n: lista.length });
+      }
+
+      case 'por_caducar': {
+        // Lo que vence pronto y cuanto va a sobrar al llegar la fecha, segun la venta de los ultimos 90 dias.
+        const dias = Math.min(365, Math.max(1, Math.round(Number(body.dias) || 30)));
+        const [raw, cat] = await Promise.all([lotesDb(), db('GET', 'catalogo')]);
+        const stockDe = {}, nombreDe = {};
+        ((cat && Array.isArray(cat.items) && cat.items) || []).forEach((p) => {
+          if (!p || !p.id) return;
+          stockDe[codeKey(p.id)] = p.stock == null ? null : Number(p.stock);
+          nombreDe[codeKey(p.id)] = p.name || '';
+        });
+        const hoy = Date.parse(todayCT() + 'T00:00:00Z');
+        const filas = [];
+        Object.entries(raw).forEach(([sku, v]) => {
+          const fechas = Object.entries(v.f || {}).map(([d, x]) => ({ d, q: r2(loteQueda(x)) })).filter((x) => x.q > 0)
+            .sort((a, b) => (a.d < b.d ? 1 : -1)); // nueva -> vieja, para repartir la existencia
+          let left = stockDe[sku] == null ? null : Math.max(0, stockDe[sku]);
+          fechas.forEach((x) => {
+            const quedan = left == null ? x.q : Math.min(x.q, left);
+            if (left != null) left -= quedan;
+            if (quedan <= 0) return;
+            const dd = Math.round((Date.parse(x.d + 'T00:00:00Z') - hoy) / 864e5);
+            if (dd > dias) return;
+            filas.push({ sku, nombre: nombreDe[sku] || v.n || '', fecha: x.d, dias: dd, cajas: r2(quedan), vencido: dd < 0 });
+          });
+        });
+        filas.sort((a, b) => a.dias - b.dias);
+        return res.json({ dentro_de_dias: dias, filas, n: filas.length,
+          cajas: r2(filas.reduce((a, x) => a + x.cajas, 0)),
+          vencidas: filas.filter((x) => x.vencido).length });
+      }
+
       default:
         return res.status(400).json({ error: 'Acción desconocida' });
     }
@@ -1196,6 +1316,8 @@ module.exports = async (req, res) => {
 };
 
 const CLI_CACHE = { at: 0, list: [] };
+const CONECTOR_CACHE = { cli: null, cliAt: 0 }; // clientes del conector: barrer un ano de facturas es caro
+const diasAtras = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
 function invYmd(s) {
   const t = String(s || '');
   const m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
