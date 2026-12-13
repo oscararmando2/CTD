@@ -4691,6 +4691,94 @@
     sheetReport = { rows, filtro: fechFilterTxt() }; sheetCards = []; sheetCat = null; sheetTheme = 'ctd';
     buildSheet(); openModal('#clientModal'); fitPages();
   });
+  // PDF "Lo más urgente" de Fechas (sin dinero): vencidos, lo que no se alcanza a vender, vencen en 30 y en 31–60 días.
+  // Función pura (solo usa sus argumentos) para que sirva igual en la IA y para sacar muestras.
+  // rows: [{ sku, skuTxt, nombre, dep, d, dias, cajas, semana }] · rk: { sku: { sobran, rate, d, dias, quedan } }
+  function resumenFechasDoc(jsPDF, rows, rk, quien) {
+    const MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+    const fd = (s) => { const [y, m, d] = String(s).split('-').map(Number); return `${d} ${MES[m - 1]} ${y}`; };
+    const nf = (n) => (n == null ? '—' : (Math.round(n * 10) / 10).toLocaleString('es-MX'));
+    const hoy = new Date(), hoyTxt = `${hoy.getDate()} ${MES[hoy.getMonth()]} ${hoy.getFullYear()}`;
+    const vencidos = rows.filter((r) => r.dias < 0).sort((a, b) => (a.d < b.d ? -1 : 1));
+    const riesgo = Object.entries(rk).map(([sku, k]) => ({ ...(rows.find((r) => r.sku === sku && r.d === k.d) || rows.find((r) => r.sku === sku) || {}), k }))
+      .filter((r) => r.nombre && r.k.dias <= 180).sort((a, b) => b.k.sobran - a.k.sobran); // lo grave: vence en 6 meses o menos
+    const enRiesgo = new Set(riesgo.map((r) => r.sku + '|' + r.k.d));
+    const v30 = rows.filter((r) => r.dias >= 0 && r.dias <= 30).sort((a, b) => a.dias - b.dias);
+    const v60 = rows.filter((r) => r.dias > 30 && r.dias <= 60).sort((a, b) => a.dias - b.dias);
+    const sumC = (l) => l.reduce((a, r) => a + (r.cajas || 0), 0);
+
+    const doc = new jsPDF({ unit: 'pt', format: 'letter' });
+    const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 36;
+    const NEGRO = [15, 13, 10], ORO = [242, 163, 30], ROJO = [216, 51, 27], NAR = [229, 112, 24], AMA = [214, 160, 20], VERDE = [46, 139, 61], GRIS = [110, 104, 96];
+    // Encabezado
+    doc.setFillColor(...NEGRO); doc.rect(0, 0, W, 78, 'F');
+    doc.setTextColor(...ORO); doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.text('CENTRAL TRADE DISTRIBUTION · BODEGA', M, 28);
+    doc.setTextColor(255, 255, 255); doc.setFontSize(20); doc.text('Fechas: lo más urgente', M, 52);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(220, 215, 205);
+    doc.text(`${hoyTxt}${quien ? ' · ' + quien : ''}`, M, 68);
+    // Cuadros de resumen
+    const tiles = [['Ya vencieron', vencidos.length, sumC(vencidos), ROJO], ['No se van a vender', riesgo.length, riesgo.reduce((a, r) => a + r.k.sobran, 0), NAR],
+      ['Vencen en 30 días', v30.length, sumC(v30), AMA], ['Vencen en 31–60 días', v60.length, sumC(v60), VERDE]];
+    const tw = (W - 2 * M - 3 * 10) / 4;
+    tiles.forEach(([l, n, c, col], i) => {
+      const x = M + i * (tw + 10), y = 94;
+      doc.setFillColor(248, 245, 238); doc.roundedRect(x, y, tw, 58, 6, 6, 'F');
+      doc.setFillColor(...col); doc.rect(x, y, 4, 58, 'F');
+      doc.setTextColor(...GRIS); doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.text(l.toUpperCase(), x + 12, y + 16);
+      doc.setTextColor(...NEGRO); doc.setFontSize(20); doc.text(String(n), x + 12, y + 40);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(...GRIS);
+      doc.text(i === 1 ? `~${nf(c)} cajas sobran` : `${nf(c)} cajas`, x + 12 + doc.getTextWidth(String(n)) * 2.5 + 8, y + 40);
+    });
+    let y = 172;
+    const seccion = (titulo, sub, col, head, body, widths) => {
+      if (y > H - 120) { doc.addPage(); y = 44; }
+      doc.setFillColor(...col); doc.rect(M, y, 4, 26, 'F');
+      doc.setTextColor(...NEGRO); doc.setFont('helvetica', 'bold'); doc.setFontSize(12.5); doc.text(titulo, M + 12, y + 11);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...GRIS); doc.text(sub, M + 12, y + 24);
+      y += 32;
+      if (!body.length) { doc.setFontSize(9); doc.setTextColor(...VERDE); doc.text('Nada aquí. Bien.', M + 12, y + 8); y += 26; return; }
+      doc.autoTable({ startY: y, head: [head], body, margin: { left: M, right: M }, theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 8.5, cellPadding: 4, lineColor: [225, 220, 210], lineWidth: 0.5, textColor: NEGRO, overflow: 'linebreak' },
+        headStyles: { fillColor: NEGRO, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
+        alternateRowStyles: { fillColor: [250, 248, 243] },
+        columnStyles: widths,
+      });
+      y = doc.lastAutoTable.finalY + 22;
+    };
+    seccion('Ya vencieron', 'Sácalos del piso y sepáralos para reclamar crédito al proveedor.', ROJO,
+      ['Producto', 'SKU', 'Departamento', 'Venció', 'Cajas'],
+      vencidos.map((r) => [r.nombre, r.skuTxt || r.sku, r.dep, `${fd(r.d)} (hace ${-r.dias} d)`, nf(r.cajas)]),
+      { 0: { cellWidth: 210 }, 4: { halign: 'right' } });
+    seccion('No se van a vender antes de que venzan', 'Con lo que se vende por semana no alcanza: ponlos al frente, avisa para especial y no pidas más.', NAR,
+      ['Producto', 'SKU', 'Vence', 'Quedan', 'Se venden/sem', 'Sobran ~'],
+      riesgo.map((r) => [r.nombre, r.skuTxt || r.sku, `${fd(r.k.d)} (${r.k.dias} d)`, nf(r.k.quedan), nf(r.k.rate), nf(r.k.sobran)]),
+      { 0: { cellWidth: 200 }, 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right', fontStyle: 'bold', textColor: NAR } });
+    const filaV = (r) => [r.nombre + (enRiesgo.has(r.sku + '|' + r.d) ? '  (no alcanza)' : ''), r.skuTxt || r.sku, r.dep, fd(r.d), `${r.dias} d`, nf(r.cajas), r.semana ? nf(r.semana) : '—'];
+    const colV = { 0: { cellWidth: 180 }, 4: { halign: 'right' }, 5: { halign: 'right' }, 6: { halign: 'right' } };
+    seccion('Vencen en los próximos 30 días', 'Sácalos primero (lo más viejo al frente).', AMA, ['Producto', 'SKU', 'Departamento', 'Vence', 'Faltan', 'Cajas', 'Venta/sem'], v30.map(filaV), colV);
+    seccion('Vencen en 31 a 60 días', 'Vigílalos: que no se queden atrás de lo nuevo.', VERDE, ['Producto', 'SKU', 'Departamento', 'Vence', 'Faltan', 'Cajas', 'Venta/sem'], v60.map(filaV), colV);
+    // Pie
+    const n = doc.getNumberOfPages();
+    for (let i = 1; i <= n; i++) {
+      doc.setPage(i); doc.setDrawColor(...ORO); doc.setLineWidth(0.8); doc.line(M, H - 30, W - M, H - 30);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(...GRIS);
+      doc.text('Central Trade Distribution · Sistema Inteligente · cajas según la existencia de InSitu', M, H - 18);
+      doc.text(`Pág ${i} de ${n}`, W - M, H - 18, { align: 'right' });
+    }
+    return doc;
+  }
+  $('#fechUrg').addEventListener('click', async () => {
+    const b = $('#fechUrg'); if (b.disabled) return;
+    b.disabled = true;
+    try {
+      await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+      await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
+      const rows = lotRows().map((r) => { const p = fechProd(r.sku) || {}; return { sku: r.sku, skuTxt: skuFech(r.sku) || r.sku, nombre: r.nombre, dep: depOf(r.sku), d: r.d, dias: r.dias, cajas: cajasDe(r), semana: p.st ? r2((p.st.u90 || 0) / 13) : 0 }; });
+      const doc = resumenFechasDoc(window.jspdf.jsPDF, rows, riskMap(), S.who || '');
+      doc.save(`Fechas-lo-mas-urgente-${ymd(new Date())}.pdf`);
+    } catch (e) { toast('No se pudo hacer el PDF: ' + e.message); }
+    b.disabled = false;
+  });
   // Excel (con costo y valor para Oscar, Luis y Diego)
   $('#fechXls').addEventListener('click', () => {
     const rows = fechRows(); if (!rows.length || !window.XLSX) return;
