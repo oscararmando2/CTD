@@ -188,6 +188,17 @@ module.exports = async (req, res) => {
     let preciosInsitu = null;
     try { preciosInsitu = await especialesAInsitu(tok, prods, items); } catch (e) { preciosInsitu = { error: String(e.message || e).slice(0, 160) }; }
     await db('PUT', 'catalogo', { at: Date.now(), by: 'auto', items });
+    // La copia de Órdenes (de donde Jona y Rocío leen la existencia) solo se subía cuando Oscar, Luis o
+    // Diego abrían la IA: Fechas les mostraba existencia vieja y cajas "sin fecha" que no existen.
+    try {
+      const od = await db('GET', 'ordenesData');
+      if (od && Array.isArray(od.items)) {
+        const st = {}; items.forEach((p) => { st[p.id] = p.stock; });
+        const up = {};
+        od.items.forEach((x, i) => { if (x && st[String(x.id)] != null && Number(x.stock) !== st[String(x.id)]) up[`items/${i}/stock`] = st[String(x.id)]; });
+        if (Object.keys(up).length) { up.stockAt = Date.now(); await db('PATCH', 'ordenesData', up); }
+      }
+    } catch (e) { /* la copia de Órdenes se queda como estaba */ }
 
     // Fechas de caducidad siguen a la existencia
     const lotes = (await lotesDb());
