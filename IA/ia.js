@@ -472,6 +472,7 @@
       if (silent && !$('#workspace').hidden) {
         stockTrusted = null;
         if (S.view === 'ord') { if (!O.touched) suggestOrder(); else renderOrders(); }
+        fixRegulares();
         refreshCards();
         buildFilters();
         renderDataInfo();
@@ -497,14 +498,30 @@
 
   // Las tarjetas en pantalla guardan una foto del producto: al actualizar, se les ponen
   // las ventas/stock nuevos (los precios de la propuesta no se tocan)
-  function refreshCards() {
+  // Mientras un especial está activo, InSitu trae el precio de especial: el precio normal es el
+  // "original" que guardó QuickBooks al activarlo. Así una propuesta nueva o reabierta no toma
+  // el precio de especial como si fuera el normal (salía "-0%" o un precio normal equivocado).
+  function precioNormal(p) {
+    const e = qbAll.find((x) => x.status === 'activo' && String(x.sku) === String(p.id) && x.original > 0);
+    return e ? r2(e.original) : p.price;
+  }
+  function fixRegulares() {
+    S.products.forEach((p) => {
+      if (p.priceIs == null) p.priceIs = p.price; // precio tal cual viene de InSitu
+      p.price = precioNormal({ id: p.id, price: p.priceIs });
+    });
+  }
+  function refreshCards(precios) {
     const byId = {};
     S.products.forEach((p) => { byId[p.id] = p; });
     S.cards.forEach((c) => {
       c.items.forEach((it) => {
         const p = byId[it.id];
         if (p) Object.assign(it, { why: p.why || 'normal', st: p.st || null, stock: p.stock ?? null, cover: p.cover ?? null, photo: p.photo || it.photo });
+        if (p && precios && p.price > 0) it.price = p.price; // al reabrir: precio normal de hoy
       });
+      if (precios && c.kind === 'group') c.P = r2(avgOf(c.items.map((i) => i.price)));
+      else if (precios && c.kind === 'single') c.P = r2(c.items[0].price);
       c.tag = tagFor(c);
     });
   }
@@ -1188,6 +1205,7 @@
     try {
       const d = await qbCall('list');
       qbAll = d.list || [];
+      fixRegulares();
       const today = d.today || ymd(new Date());
       const vig = (d.list || []).filter((e) => ['activo', 'programado'].includes(e.status) && e.to >= today)
         .sort((a, b) => (a.status === b.status ? a.from.localeCompare(b.from) : a.status === 'activo' ? -1 : 1));
@@ -1910,6 +1928,7 @@
     if (b.dataset.h === 'open') {
       if ($('#workspace').hidden) { toast('Conecta InSitu o carga el Excel primero'); return; }
       S.cards = h.cards.map((c) => ({ ...c, uid: uid(), open: false }));
+      fixRegulares(); refreshCards(true);
       S.set.from = h.from; S.set.to = h.to;
       syncControls();
       render(true);
@@ -2138,7 +2157,7 @@
     const item = (p) => `<div class="ct-i">
         <div class="ct-ph">${p.photo ? `<img src="${esc(proxied(p.photo))}" crossorigin="anonymous" alt="">` : ''}${esNuevoCat(p) ? '<span class="ct-new">NUEVO</span>' : ''}</div>
         <div class="ct-n">${esc(p.name.length > 54 ? p.name.slice(0, 52).trim() + '…' : p.name)}</div>
-        <div class="ct-f"><span class="ct-pk">${esc(p.pack || '')}</span><b class="ct-pr">${money(p.price)}</b></div>
+        <div class="ct-f"><span class="ct-pk">${esc(p.pack || '')}</span><b class="ct-pr">${money(p.priceIs ?? p.price)}</b></div>
       </div>`;
     return pages.map((blocks, k) => `<div class="pgwrap"><section class="pg pg-cat" style="${style}">
         <header class="pl-head ct-head">${scatter(816, 116, t.pat, t.pc, 10, 40 + startIdx + k, 0.8, 1.6)}
@@ -2397,7 +2416,7 @@
     const warn = [];
     if (nx.length) warn.push(`${nx.length} en formato "Compra N + 1": en QuickBooks solo se puede poner un precio, cámbialos a precio directo si los quieres programar.`);
     const diff = ok.filter((c) => { const m = qbMatches[c.items[0].id]; return m && Math.abs(m.price - c.P) >= 0.01; });
-    if (diff.length) warn.push(`${diff.length} tienen en QuickBooks un precio distinto al de InSitu (${diff.map((c) => esc(c.items[0].name)).slice(0, 3).join(', ')}…). Al terminar se regresa al precio que tenga QuickBooks ese día.`);
+    if (diff.length) warn.push(`${diff.length} tienen en QuickBooks un precio normal distinto al de la propuesta (${diff.map((c) => esc(c.items[0].name)).slice(0, 3).join(', ')}…). Se toma el de QuickBooks y al terminar regresa a ese mismo.`);
     box.innerHTML = `<p class="lbl">Programar ${ok.length === 1 ? 'este especial' : 'estos especiales'}</p>${rows || '<p class="data-info">Nada que programar.</p>'}
       ${warn.filter(Boolean).map((w) => `<p class="qb-warn">${w}</p>`).join('')}
       <p class="data-info">El precio cambia en QuickBooks el día que empieza (a las ~4am) y regresa solo al terminar. InSitu lo recibe en su siguiente sincronización (cada hora).</p>
@@ -3490,7 +3509,7 @@
     if (store.get(k, 0) === S.meta.at) return;
     if (!S.products.some((p) => p.stock != null)) return; // sin existencia no sirve para bodega: no se pisa una copia buena
     try {
-      await cosCall('catalogo_save', { items: S.products.map((p) => ({ id: p.id, name: p.name, upc: p.upc, ean: p.ean, photo: p.photo, price: p.price, cat: p.cat, pack: p.pack, brand: p.brand, stock: p.stock })) });
+      await cosCall('catalogo_save', { items: S.products.map((p) => ({ id: p.id, name: p.name, upc: p.upc, ean: p.ean, photo: p.photo, price: p.priceIs ?? p.price, cat: p.cat, pack: p.pack, brand: p.brand, stock: p.stock })) });
       store.set(k, S.meta.at);
     } catch (e) { /* se intenta en la siguiente */ }
   }
@@ -3501,7 +3520,7 @@
     if (store.get(k, 0) === S.meta.at || !S.products.some((p) => p.st) || pushOrdenes.busy) return;
     pushOrdenes.busy = true;
     try {
-      await cosCall('ordenes_save', { items: S.products.map((p) => ({ id: p.id, name: p.name, key: p.key, upc: p.upc, ean: p.ean, photo: p.photo, price: p.price, cost: p.cost, cat: p.cat, pack: p.pack, brand: p.brand, vendor: p.vendor, stock: p.stock, why: p.why,
+      await cosCall('ordenes_save', { items: S.products.map((p) => ({ id: p.id, name: p.name, key: p.key, upc: p.upc, ean: p.ean, photo: p.photo, price: p.priceIs ?? p.price, cost: p.cost, cat: p.cat, pack: p.pack, brand: p.brand, vendor: p.vendor, stock: p.stock, why: p.why,
         st: p.st ? { u30: p.st.u30, u90: p.st.u90, uPrev90: p.st.uPrev90, u365: p.st.u365, days: p.st.days, last: p.st.last, clients: p.st.clients, m: p.st.m } : null, buy: p.buy || null })) });
       store.set(k, S.meta.at);
     } catch (e) { console.warn('Copia de Órdenes', e); } // se intenta en la siguiente
