@@ -2376,8 +2376,14 @@
     const nx = qbCards.filter((c) => c.nx);
     box.innerHTML = '<p class="data-info">Buscando los productos en QuickBooks…</p>';
     try {
-      const d = await qbCall('match', { items: ok.map((c) => ({ sku: c.items[0].id, upc: c.items[0].upc, name: c.items[0].name })) });
-      qbMatches = d.matches || {};
+      // El servidor busca hasta 30 por llamada: con más productos, los de después salían "No lo encontré"
+      const todos = ok.map((c) => ({ sku: c.items[0].id, upc: c.items[0].upc, name: c.items[0].name }));
+      qbMatches = {};
+      for (let i = 0; i < todos.length; i += 30) {
+        box.innerHTML = `<p class="data-info">Buscando los productos en QuickBooks… (${Math.min(i + 30, todos.length)} de ${todos.length})</p>`;
+        const d = await qbCall('match', { items: todos.slice(i, i + 30) });
+        Object.assign(qbMatches, d.matches || {});
+      }
     } catch (e) { box.innerHTML = `<p class="qb-msg">No se pudo buscar: ${esc(e.message)}</p>`; return; }
     const rows = ok.map((c, i) => {
       const it = c.items[0], m = qbMatches[it.id];
@@ -2403,7 +2409,13 @@
       if (!confirm(`¿Programar ${chosen.length} ${chosen.length === 1 ? 'especial' : 'especiales'} en QuickBooks? Cambia el precio para todos los clientes durante la vigencia.`)) return;
       go.disabled = true; go.textContent = 'Programando…';
       try {
-        const d = await qbCall('schedule', { items: chosen.map((c) => { const m = qbMatches[c.items[0].id]; return { qbId: m.qbId, qbName: m.qbName, sku: c.items[0].id, name: c.items[0].name, special: c.S, regular: m.price, from: c.from, to: c.to, grupo: c.grupo || '', grupoTitulo: c.grupoTitulo || '', grupoCorto: c.grupoCorto || '' }; }) }); syncAhora();
+        const lista = chosen.map((c) => { const m = qbMatches[c.items[0].id]; return { qbId: m.qbId, qbName: m.qbName, sku: c.items[0].id, name: c.items[0].name, special: c.S, regular: m.price, from: c.from, to: c.to, grupo: c.grupo || '', grupoTitulo: c.grupoTitulo || '', grupoCorto: c.grupoCorto || '' }; });
+        const d = { saved: [], errors: [], applied: 0 }; // también de 30 en 30 (el servidor solo toma 30 por llamada)
+        for (let i = 0; i < lista.length; i += 30) {
+          const r = await qbCall('schedule', { items: lista.slice(i, i + 30) });
+          d.saved.push(...(r.saved || [])); d.errors.push(...(r.errors || [])); d.applied += r.applied || 0;
+        }
+        syncAhora();
         loadVigentes();
         toast(`Programados: ${d.saved.length}${d.applied ? ` · ${d.applied} ya activos hoy` : ''}${d.errors.length ? ` · ${d.errors.length} con error` : ''}`);
         if (d.errors.length) box.insertAdjacentHTML('beforeend', d.errors.map((e) => `<p class="qb-warn">${esc(e.name)}: ${esc(e.error)}</p>`).join(''));
